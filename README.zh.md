@@ -23,7 +23,7 @@
 
 面向 [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh)（DSH）。
 
-> **当前支持的最新 dsh 版本：`0.2.2-rc.1`。** dsh 的 rc 版本在本分支支持；dsh 的 alpha 版本在 [`alpha` 分支](https://github.com/yindf/taskfold/blob/alpha/README.zh.md#支持的-dsh-版本)支持。
+> **当前支持的最新 dsh 版本：`0.2.2-rc.5`。** dsh 的 rc 版本在本分支支持；dsh 的 alpha 版本在 [`alpha` 分支](https://github.com/yindf/taskfold/blob/alpha/README.zh.md#支持的-dsh-版本)支持。
 
 ## 它做什么
 
@@ -159,20 +159,23 @@ dsh plugin --profile web add "github:yindf/taskfold#alpha"
 
 ## 支持的 dsh 版本
 
-对照 `@deepseek-ai/dsh-app-boot@0.2.2-rc.1`，通过读取宿主自身的源码重新验证——这次是 minor 级前进且宿主面确有变动，因此是重新读取而非沿用旧结论：
+对照 `@deepseek-ai/dsh-app-boot@0.2.2-rc.5`，这次是**把整套探针跑了一遍**——上一条记录（`0.2.2-rc.1`）只能读源码，因为那个环境没有可用的 shell：
 
 | 检查项 | 结果 |
 | --- | --- |
-| 兼容门禁 | `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`——`lib/index.js:1095`，真实的 `semver` 7.8.6。正是这个选项放行了本宿主：0.2.x 预发布版被允许落在 caret 的 `<0.3.0-0` 范围内；若没有它，node-semver 同 tuple 预发布规则会直接拒绝该宿主。 |
-| `peerDependencies` | `@deepseek-ai/dsh`、`@deepseek-ai/dsh-compaction-basic`、`@deepseek-ai/dsh-llm`——均为 `^0.2.0-rc.1`，全部无 unmet，门禁返回 `undefined`。manifest 未声明 `engines`。 |
-| 插件绑定的宿主 API | **27/27 存在，0 缺失**——7 个 service、3 个 hook、6 个方法、`BasicCompactionEngine` 子类化契约、`BlockAssembler`、schemastery 的 CJS 链、两个门禁导出。 |
-| 客户端契约 | **16/16 存在**——`conversation.input.dock`、`plugins.bundle.config`、`slots.inject`/`register`、`configForms`/`whileServed`、`window.__ModuleLoader__`、`ctx.provide("locale", …)`。`@deepseek-ai/dsh-client-ui-primitives` 由 shell 内联提供，对它做文件系统存在性检查会得到假阴性。 |
-| 正在运行的宿主 | 它启动的是已发布的 `dsh-taskfold@0.40.1`——与本检出同一版本，安装后的客户端 bundle 在同样的 753 行上 28 个锚点全部一致。被拒绝的行会以 `disabling profile plugin …` 丢弃，所以正在运行的行就是门禁自身的判定；`~/.dsh` 下不存在任何 `compatibility.json` 豁免。 |
-| 非同步的邻居包 | `schemastery` `3.18.5` → `3.19.0`；`@deepseek-ai/cordis` `4.0.5` → `4.1.0`。 |
-| 发现的漂移 | 是弃用而非破坏：`sessionProjections.register()` 现为 `acquire()` 的兼容包装，后者要求整数 `stateVersion`（0.40.1 声明 `stateVersion: 11`）；`stateOf()` 从三处调用点各按 key 打一条弃用警告。 |
-| 未重跑 | rc.5 的探针组合——形状探针、门禁脚本、端到端探针宿主、239 个测试的离线套件。本环境没有可用的 shell（无 node/npm/git），因此本条记录只依据源码读取与在跑的宿主。 |
+| 兼容门禁 | 用 rc.5 宿主里真实的 `evaluatePluginCompatibility`：**13/13 断言通过**。正向判定为 `undefined`（无 unmet 需求）；三条反向对照（全部 peer 强制为 `^0.1.7-rc.1`、只强制一个 peer、真实 manifest 对注入的 `0.1.7-rc.1` 运行时）都被拒绝并给出 unmet-requirements 对象——所以该探针确实能失败，通过不是空转。`semver` 为 `7.8.6`；门禁表达式在 `lib/index.js:1100`（rc.1 时是 `:1095`；除这 5 行位移外，插件兼容性区段逐字节相同）。 |
+| `peerDependencies` | `@deepseek-ai/dsh`、`@deepseek-ai/dsh-compaction-basic`、`@deepseek-ai/dsh-llm`——均为 `^0.2.0-rc.1`，在 rc.5 运行时上全部满足。manifest 未声明 `engines`。 |
+| 插件绑定的宿主 API | **52/52 项机器校验通过，0 失败**——7 个 service、3 个 hook、6 个方法、`BasicCompactionEngine` 子类化契约（`compactRegion`/`summarize` 参数个数、`Config`、真实子类化）、真实驱动（而非只查类型）的 `BlockAssembler`、schemastery 的 CJS 链与插件的精确 `Config` schema、插件自己的 `resolveBlockAssembler()`、它精确的 `new Base(shimCtx, { auto: false })`、它引用的全部四个 `@deepseek-ai/*` 说明符，以及客户端面。 |
+| 客户端契约 | **检查 21 项 / 存在 19 项 / 缺失 0 项**（2 项为信息性）——`conversation.input.dock`、`plugins.bundle.config`、`slots.inject`/`slots.register`、`configForms`/`whileServed`、`window.__ModuleLoader__`、`ctx.provide("locale", …)`、primitives 的 `SettingsFormModel`/`settingsNumberField`/`SettingsForm`/`SettingsValueField`/`Switch`，以及该 bundle 两个 `require()` 说明符都命中 shell 的工厂映射表。 |
+| 离线套件 | **251 个测试，251 通过，0 失败**，覆盖 15 个 `test/*.mjs` 文件（`npm test`，node `24.20.0`）。 |
+| 独立探针宿主 | 真实的 rc.5 宿主在独立 `DSH_HOME` 下启动 `dsh-taskfold@0.40.1`：`--dump-config` 组合出**两行且都未被禁用**；`settings/describe` 服务 **23 个命名空间**，其中 `ns=taskfold {"minSpanTokens":2000,"showTaskBar":false} applies="live"`；客户端行是 **76 条**启动图里 `phase=application` 的活跃条目；实际下发的客户端 bundle 与本检出 **753/753 行**一致（只差注入的 `sourcemap` 尾巴）；stdout 83 B，**stderr 0 B**，没有 `disabling profile plugin`。 |
+| 宿主面差异 | 插件绑定的 20 个包，`0.2.2-rc.1` → `0.2.2-rc.5`：20 个全部升版本，**15 个有运行时差异**，5 个运行时完全一致。最关键的一个——`@deepseek-ai/dsh-session-projection`——**逐字节相同**，因此 rc.1 已通过的投影契约原样继承。 |
+| 升级指南 | 读取了 `docs/upgrade-guide/v0.2.2-rc.1`、`v0.2.2-rc.3` 与 `v0.2.2-rc.4`（共 22 条）；没有一条触及本插件使用的面。这是用 grep 核对的、不是假设：插件不替换 `Session.append`、不用 plugin-manager / `BundleInfo` / `ManagementError`、不做 LLM 错误码分类，而且它自己写 `source.kind`（`task-marks:lifecycle`），并不搭乘宿主的 runtime-context 快照。 |
+| 非同步的邻居包 | `schemastery` `3.19.0`（运行时文件与 `3.18.5` 相同）、`@deepseek-ai/cordis` `4.1.0`、`@deepseek-ai/cosmokit` `1.9.0`。 |
+| 发现的漂移 | 是弃用而非破坏——而且没有变化，因为该包本身没变：`sessionProjections.register()` 是 `acquire()` 的兼容包装，后者要求整数 `stateVersion`（0.40.1 声明 `stateVersion: 11`）；`stateOf()` 从三处调用点各按 key 打一条弃用警告。两者在 rc.5 上都仍然可用。 |
+| 未验证 | 真实的模型请求（探针宿主没有 provider）；以及 `scripts/verify-cache.mjs --since-restart`——它需要本宿主上产生的、含折叠的会话日志，而桌面 profile 当前带着 `- id: taskfold / disabled: true`。其结构性前提由 `test/verify-cache.test.mjs` 钉住，该测试通过。 |
 
-- **rc 通道——支持到 `0.2.2-rc.1`**（2026-11-07 实测）。桌面载荷：`@deepseek-ai/dsh-desktop-runtime@0.2.2-rc.1`（其 runtime manifest 里的 `desktopVersion`）。
+- **rc 通道——支持到 `0.2.2-rc.5`**（2026-12-02 实测——完整探针组合）。桌面载荷：`@deepseek-ai/dsh-desktop-runtime@0.2.2-rc.5`（其 runtime manifest 里的 `desktopVersion`）。
 - **alpha 通道——请用 `#alpha` 安装**（`dsh plugin --profile web add "github:yindf/taskfold#alpha"`，即 alpha 分支）；alpha 构建的支持版本记录在 [alpha 分支的 README](https://github.com/yindf/taskfold/blob/alpha/README.zh.md#支持的-dsh-版本)。
 - **边界：下界已强制，上界未测试。** 插件把宿主耦合面声明在 `peerDependencies`（`^0.2.0-rc.1`）：dsh 0.2.0+ 宿主在安装与启动/重组合时检查这些范围，因此不兼容的宿主现在会得到 `incompatible-version` 判定、bundle 被跳过，而不是带着不兼容加载——0.1.7-rc.* 宿主应安装 v0.37.0，其 `^0.1.7-rc.1` 下限与之匹配。比该检查本身更旧的宿主没有任何协商——在那些宿主上，折叠会降级（任务照常关闭、只是不折叠），而不会损坏数据。每次 dsh 升级后，请复核本节并按实测结果更新它。
 - **可选钩子：`agent/turn-stopping`**——0.26.0 起归档排干还会在回合结束时运行，趁 provider 前缀缓存还热时折叠回合末交付的内容。没有该钩子的宿主保持原来的纯 pre-step 语义（折叠照常发生，只是晚一个回合）；注册语句整体包裹，钩子缺失不会破坏 `apply()`。
