@@ -13,7 +13,7 @@
 //   node test/fold-engine.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { prependFoldHeading, opensWithSectionHeading, stripBoundedPreamble, resolveBlockAssembler, dropDuplicateLeadingSystem, spanMessagesFor, shimWaterfall, foldRequestOptions } from '../plugins/fold-engine.mjs'
+import { prependFoldHeading, opensWithSectionHeading, stripBoundedPreamble, resolveBlockAssembler, dropDuplicateLeadingSystem, spanMessagesFor, shimWaterfall, shimSessionProjections, isOwnFoldRequest, foldRequestOptions } from '../plugins/fold-engine.mjs'
 
 const NAME = 'Investigate settings Models page "off" bug'
 const text = (s) => ({ type: 'text', text: s })
@@ -309,4 +309,59 @@ test('foldRequestOptions: input.system/tools absent → fields absent, never und
   const options = foldRequestOptions({ latest: {}, target: { provider: 'p', model: 'm' }, input: {}, messages: [], sessionId: 's', signal: undefined })
   assert.equal('system' in options, false)
   assert.equal('tools' in options, false)
+})
+
+// --- the 0.3.0-rc.2 seams ------------------------------------------------
+// dsh-compaction-basic's summarizer passes toolHistory: agent.session
+// .toolHistory() (src/summarizer.ts:133). The fold envelope must mirror that
+// head or it stops being a strict prefix of the main request on routes that
+// project tool additions/removals, and the span is re-billed.
+test('foldRequestOptions: mirrors the host toolHistory head, absent when the host has none', () => {
+  const toolHistory = { tools: [{ name: 't' }], updates: [] }
+  const withHistory = foldRequestOptions({ latest: {}, target: { provider: 'p', model: 'm' }, input: {}, messages: [], sessionId: 's', toolHistory })
+  assert.equal(withHistory.toolHistory, toolHistory, 'the host head rides the fold request')
+  const without = foldRequestOptions({ latest: {}, target: { provider: 'p', model: 'm' }, input: {}, messages: [], sessionId: 's' })
+  assert.equal('toolHistory' in without, false, 'an older host without the method keeps the previous head')
+})
+
+test('isOwnFoldRequest: true only for our own fold envelope', () => {
+  const ours = foldRequestOptions({ latest: {}, target: { provider: 'p', model: 'm' }, input: {}, messages: [], sessionId: 's' })
+  assert.equal(isOwnFoldRequest(ours), true)
+  // The host's compaction call is a LOOK-ALIKE: same purpose, same source-less
+  // final user instruction. It must read as NOT ours, or the
+  // detailed-checkpoint swap would skip exactly the stream it exists for.
+  const hostCall = {
+    provider: 'p',
+    model: 'm',
+    messages: [...ours.messages, { role: 'user', content: [{ type: 'text', text: 'Summarize the conversation so far.' }] }],
+    purpose: 'compaction'
+  }
+  assert.equal(isOwnFoldRequest(hostCall), false)
+  assert.equal(isOwnFoldRequest(undefined), false)
+  assert.equal(isOwnFoldRequest(null), false)
+  assert.equal(isOwnFoldRequest('compaction'), false)
+})
+
+test('shimSessionProjections: delegates the base constructor registration to the host registry', async () => {
+  const definition = { key: 'compactionAnsweredRoute' }
+  let seen
+  const handle = { stateOf: () => 'route', readerFor: () => () => 'route', dispose: async () => {} }
+  const shim = shimSessionProjections({ sessionProjections: { register: (d) => { seen = d; return Promise.resolve(handle) } } })
+  assert.equal(await shim.register(definition), handle, 'the host registry is the one that registers')
+  assert.equal(seen, definition)
+})
+
+test('shimSessionProjections: an absent or failing registry degrades to an inert, awaitable handle', async () => {
+  for (const ctx of [
+    {},
+    { sessionProjections: undefined },
+    { sessionProjections: { register: () => { throw new Error('SESSION_STATE_VERSION_CONFLICT') } } }
+  ]) {
+    const shim = shimSessionProjections(ctx)
+    const handle = await shim.register({ key: 'compactionAnsweredRoute' })
+    assert.equal(handle.stateOf('session'), undefined)
+    await handle.dispose()
+  }
+  // An unregisterable construction must never be the reason a fold cannot run.
+  assert.doesNotThrow(() => shimSessionProjections(undefined).register({ key: 'k' }))
 })

@@ -253,6 +253,67 @@ export function shimWaterfall(ctx) {
 }
 
 /**
+ * The shim ctx's sessionProjections stand-in.
+ *
+ * dsh 0.3.0-rc.2's BasicCompactionEngine REGISTERS A PROJECTION IN ITS
+ * CONSTRUCTOR (dsh-compaction-basic/src/index.ts:166):
+ *
+ *   this.answeredRoute = this.ctx.sessionProjections.register(answeredRouteProjectionDefinition)
+ *
+ * With the pre-0.3 shim (tokenMeter/llm/get/reflect/waterfall only) that read
+ * throws TypeError, so `new ScopedEngine(shimCtx, { auto: false })` throws,
+ * buildScopedEngine rejects, engineFor() caches null, and the drain takes its
+ * zero-LLM 'engine unavailable' path — every task close degrades to unfolded
+ * and NOTHING FOLDS AT ALL. Supplying a registerable face is load-bearing.
+ *
+ * We hand the base the host's real registry so its contract is honoured (and
+ * so our registration rides this plugin's fiber, like the realm engine's),
+ * but a registration fault — the shared 'compactionAnsweredRoute' key live at
+ * another stateVersion, or no sessionData provider — must never take the fold
+ * engine down with it. The returned value is never read on any path this
+ * subclass exercises: `[Service.init]` is not invoked (the class is
+ * constructed directly, never through ctx.plugin), and the base's own
+ * summarize() — the only consumer, via `(await this.answeredRoute)
+ * .stateOf(session)` at index.ts:305 — is fully overridden below.
+ */
+export function shimSessionProjections(ctx) {
+  return {
+    register: (definition) => {
+      try {
+        const registry = ctx !== null && typeof ctx === 'object' ? ctx.sessionProjections : undefined
+        if (registry !== null && typeof registry === 'object' && typeof registry.register === 'function') {
+          return registry.register(definition)
+        }
+      } catch (err) { /* fall through to the inert handle */ }
+      return Promise.resolve({
+        stateOf: () => undefined,
+        readerFor: () => () => undefined,
+        dispose: async () => {}
+      })
+    }
+  }
+}
+
+/**
+ * The fold requests THIS plugin issued, so the llm.stream patch in
+ * taskfold.mjs can tell them apart from another compaction caller's.
+ *
+ * dsh 0.3.0-rc.2 removed the instruction message's `source`
+ * (dsh-compaction-basic/src/summarizer.ts:122-128 now appends a bare
+ * deep-frozen RequestUserInput, and dsh-llm's RequestUserInput declares
+ * `source?: never`), so the old discriminator — purpose 'compaction' plus
+ * `source.plugin === 'dsh-compaction-basic'` — can never match again and the
+ * detailed-checkpoint swap silently stopped applying. The identity of our own
+ * envelope is the one fact that survives the change.
+ */
+const ownFoldRequests = new WeakSet()
+
+/** True when `options` is a fold request built by foldRequestOptions(). */
+export function isOwnFoldRequest(options) {
+  return options !== null && typeof options === 'object' && ownFoldRequests.has(options)
+}
+
+/**
  * Fold request options: mirror the host buildRequest()'s shape so the fold
  * rides the provider prefix cache. On dsh 0.1.6-alpha.2 the zai/glm adapter
  * threads reasoningEffort into the request's token stream (thinking
@@ -267,20 +328,28 @@ export function shimWaterfall(ctx) {
  * provider's input-prefix cache (re-verified live after the strip: 90.0%
  * hit, negative tail).
  */
-export function foldRequestOptions({ latest, target, input, messages, sessionId, signal }) {
+export function foldRequestOptions({ latest, target, input, messages, sessionId, signal, toolHistory }) {
   const { maxTokens: _ignoredMaxTokens, ...latestConfig } = latest !== null && latest !== undefined ? latest : {}
   const src = input !== null && typeof input === 'object' ? input : {}
-  return {
+  const options = {
     ...latestConfig,
     provider: target.provider,
     model: target.model,
     messages,
     ...(src.system === undefined ? {} : { system: src.system }),
     ...(src.tools === undefined ? {} : { tools: [...src.tools] }),
+    // Mirror the host summarizer's head (dsh-compaction-basic/src/summarizer.ts:133
+    // passes agent.session.toolHistory()): without it the fold envelope's head
+    // differs from the main request's on any route that projects tool
+    // additions/removals, the request stops being a strict prefix, and the span
+    // is re-billed. Passed through only when the host session offers it.
+    ...(toolHistory === undefined ? {} : { toolHistory }),
     sessionId,
     purpose: 'compaction',
     ...(signal === undefined ? {} : { signal })
   }
+  ownFoldRequests.add(options)
+  return options
 }
 
 /**
@@ -382,7 +451,15 @@ async function buildScopedEngine(ctx, closingTasks) {
           })
         }]
       }]
-      const options = foldRequestOptions({ latest, target, input, messages, sessionId: agent.session.id, signal })
+      // Mirror the host summarizer's head so the fold request stays a strict
+      // prefix of the main request on routes that project tool updates — the
+      // precondition for prefix-cache reuse. Guarded: an older host without
+      // the method keeps the previous head instead of failing the fold.
+      let toolHistory
+      try {
+        toolHistory = typeof agent.session.toolHistory === 'function' ? agent.session.toolHistory() : undefined
+      } catch (err) { toolHistory = undefined }
+      const options = foldRequestOptions({ latest, target, input, messages, sessionId: agent.session.id, signal, toolHistory })
       const assembler = new Assembler()
       for await (const chunk of ctx.llm.stream(options)) assembler.push(chunk)
       const finish = assembler.finish
@@ -469,13 +546,19 @@ async function buildScopedEngine(ctx, closingTasks) {
   // engine a preset row may have registered for AUTO compaction. The
   // engine's current-turn path touches only these fields; `waterfall`
   // (dsh 0.1.6-alpha's summarize recover loop) delegates or defaults via
-  // shimWaterfall above.
+  // shimWaterfall above. `sessionProjections` is required from dsh
+  // 0.3.0-rc.2 on, because the base constructor registers a projection
+  // before anything else can run (shimSessionProjections above); `sessions`
+  // rides along for the base's compactNow() path, which this plugin never
+  // calls but which must not see an undefined service if it ever does.
   const shimCtx = {
     tokenMeter: ctx.tokenMeter,
     llm: ctx.llm,
     get: (name) => (typeof ctx.get === 'function' ? ctx.get(name) : undefined),
     reflect: { provide: () => {} },
-    waterfall: shimWaterfall(ctx)
+    waterfall: shimWaterfall(ctx),
+    sessionProjections: shimSessionProjections(ctx),
+    sessions: typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
   }
   return new ScopedEngine(shimCtx, { auto: false })
 }

@@ -62,7 +62,7 @@ import { sessionEvents } from './events.mjs'
 import { registerStatsTools } from './compact-stats.mjs'
 import { TASK_MARKS_KEY, taskMarksStateSchema, applyTaskMarks, validTaskName, closeTarget, normalizeName, marksOf, archivesOf, pendingOf, terminalArchiveKeys, pendingArchiveKey, lastSurfaceAssistantSeq, siblingTaskMarkCalls, BELOW_FLOOR_MARKER, taskEndCloseVerdict } from './task-marks.mjs'
 import { DETAILED_CHECKPOINT_INSTRUCTION } from './fold-instruction.mjs'
-import { createFoldEngine } from './fold-engine.mjs'
+import { createFoldEngine, isOwnFoldRequest } from './fold-engine.mjs'
 import { createArchiveDrain } from './fold-drain.mjs'
 import { todoBridgeLine, taskStackLine, terminalSplit, recentWorkCallCount, lastAssistantHasTodoWrite, roundsSinceFoldOutcome, shouldSuggestDecomposition, decomposeHintLine, innermostMark, taskAgeRounds, closePressureLine, CLOSE_PRESSURE_MIN_ROUNDS } from './lifecycle-nudges.mjs'
 import { lifecycleMessage, planLifecycleInjection, renderLifecycleBody } from './lifecycle-injection.mjs'
@@ -192,11 +192,16 @@ export default {
   apply(ctx, config) {
     // Detailed stock checkpoints: swap the host's terse instruction for
     // DETAILED_CHECKPOINT_INSTRUCTION at the one seam every compaction call
-    // crosses. Discriminator (from the host's summarizeWithLlm): purpose
-    // 'compaction' + the final instruction message carries
-    // source.plugin === 'dsh-compaction-basic'. Our own fold calls use the
-    // same purpose but their instruction message has NO source, so folds are
-    // untouched. Idempotent via marker; any failure leaves the call original.
+    // crosses. Discriminator: purpose 'compaction', NOT one of our own fold
+    // requests (identity via isOwnFoldRequest), and a final plain source-less
+    // user instruction — the exact shape dsh 0.3.0-rc.2's summarizeWithLlm
+    // appends (dsh-compaction-basic/src/summarizer.ts:122-128). The old
+    // `source.plugin === 'dsh-compaction-basic'` test died with the field
+    // itself: the instruction is now a bare deep-frozen RequestUserInput, and
+    // dsh-llm declares `source?: never` on that type, so the swap had silently
+    // stopped applying. Our own folds are excluded by IDENTITY now, not by
+    // their missing source. Idempotent via marker; any failure leaves the call
+    // original.
     try {
       const llm = ctx.llm
       if (llm !== null && typeof llm === 'object' && typeof llm.stream === 'function' && llm.__taskfoldDetailedCheckpoints !== true) {
@@ -206,10 +211,16 @@ export default {
         llm.stream = (options) => {
           let rewritten = options
           try {
-            if (options !== null && typeof options === 'object' && options.purpose === 'compaction' && Array.isArray(options.messages) && options.messages.length > 0) {
+            if (options !== null && typeof options === 'object' && options.purpose === 'compaction'
+              && !isOwnFoldRequest(options)
+              && Array.isArray(options.messages) && options.messages.length > 0) {
               const last = options.messages[options.messages.length - 1]
-              const src = last !== null && typeof last === 'object' && last.source !== null && typeof last.source === 'object' ? last.source : undefined
-              if (src !== undefined && src.kind === 'plugin' && src.plugin === 'dsh-compaction-basic') {
+              const content = last !== null && typeof last === 'object' && Array.isArray(last.content) ? last.content : undefined
+              const first = content !== undefined && content.length > 0 ? content[0] : undefined
+              const text = first !== null && typeof first === 'object' && first.type === 'text' && typeof first.text === 'string' ? first.text : undefined
+              const isPlainInstruction = last !== null && typeof last === 'object'
+                && last.role === 'user' && last.source === undefined && text !== undefined
+              if (isPlainInstruction && text !== DETAILED_CHECKPOINT_INSTRUCTION) {
                 // One line per process, on the FIRST matching call: proves
                 // the discriminator still matches the host's compaction
                 // stream. Silence after a host upgrade would mean the swap
@@ -217,7 +228,7 @@ export default {
                 // drift visible instead of undetectable.
                 if (!swapEngagedLogged) {
                   swapEngagedLogged = true
-                  console.error('[taskfold] detailed-checkpoint instruction swap engaged (matched a dsh-compaction-basic compaction stream)')
+                  console.error('[taskfold] detailed-checkpoint instruction swap engaged (matched a source-less compaction instruction that is not one of our own fold requests)')
                 }
                 rewritten = {
                   ...options,
