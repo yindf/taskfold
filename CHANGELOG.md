@@ -4,6 +4,67 @@ All notable changes to this project are documented per commit series. Since
 0.37.6 the rc channel's releases (`master`) also ship to npm (`latest`); the
 alpha channel ships GitHub Releases only, never npm.
 
+## 0.40.2 — ride the dsh 0.3.0 host line (2026-12-24)
+
+The rc channel moved to the 0.3.0 line and this plugin did not: on `0.3.0-rc.5`
+the gate **refuses** the published v0.40.1 outright (unmet
+`@deepseek-ai/dsh ^0.2.0-rc.1`), and a real isolated profile composes neither row
+— `dsh: skipping profile bundle "dsh-taskfold": Plugin dsh-taskfold@0.40.1 is
+incompatible with dsh 0.3.0-rc.5`. Behind that verdict three bound surfaces had
+changed; 17 of the 20 host packages this plugin touches changed runtime code
+between the last verified host (`0.2.2-rc.5`) and this one. All three are fixed
+here.
+
+- **The base engine registers a session projection in its constructor now**
+  (`dsh-compaction-basic` `lib/index.js:862`). With the pre-0.3 shim,
+  `new ScopedEngine(shim, { auto: false })` threw → `buildScopedEngine` rejected
+  → `engineFor()` cached `null` → every close took the zero-LLM "engine
+  unavailable" path, so **nothing folded at all**. The shim now hands the base
+  the host's real registry, and a registration fault (a conflicting key, no
+  `sessionData` provider) degrades to an inert, awaitable handle instead of
+  taking the fold engine down.
+- **The compaction instruction lost its `source`**: `summarizeWithLlm` appends a
+  bare deep-frozen `RequestUserInput`, and `dsh-llm` declares `source?: never`
+  on that type — so the detailed-checkpoint swap's old discriminator
+  (`source.plugin === 'dsh-compaction-basic'`) could never match again and the
+  swap had silently stopped applying (fail-open and invisible). It is now
+  "purpose `compaction`, a source-less plain user instruction, and NOT one of
+  our own fold requests": our envelopes are excluded **by identity**
+  (`isOwnFoldRequest`), not by an absent field.
+- **The summarizer now sends `toolHistory: session.toolHistory()`.** A fold
+  envelope missing that head stops being a strict prefix of the main request on
+  any route that projects tool changes, and its span is re-billed at full price.
+  `foldRequestOptions` mirrors the head when the host session offers the method
+  — guarded, so an older host keeps the previous head.
+- **`peerDependencies` → `^0.3.0-rc.2`** (the floor also admits the rc channel's
+  npm `latest`, `0.3.0-rc.4`). This is a channel split, not a downgrade: hosts on
+  the **0.2.x rc line should install v0.40.1**, whose `^0.2.0-rc.1` floor matches
+  them — v0.40.2 is refused there.
+- **Tests**: `test/checkpoint-swap.test.mjs` (new) drives `apply()` with a
+  recording `llm.stream` and asserts the rewritten discriminator on real request
+  shapes; that seam had no coverage (the other two are covered by
+  `test/fold-engine.test.mjs`).
+- **Docs**: both READMEs' "Supported dsh versions" sections now record
+  `0.3.0-rc.5`, replacing the `0.2.2-rc.5` record per the
+  one-newest-version-per-channel rule; both READMEs were also restructured
+  around purpose / self-compaction / data earlier in this unreleased range.
+- **Verified** on a real `0.3.0-rc.5` npm tree, with the runtime the desktop app
+  ships (node `24.22.3`): compatibility gate **13/13**; host-API shape **64/64**
+  (including "the pre-fix shim throws on this host"); a fold **actually driven**
+  through the installed packages **10/10** (envelope = prefix + span + our
+  instruction, `maxTokens` stripped, `toolHistory` riding the head, identity
+  discriminator true, the archive footer counting the *shadowed* span);
+  client contracts **29 checked / 27 present / 0 absent**; an isolated probe
+  host composing and serving both rows (**34 namespaces**, **98-entry** boot
+  graph, **753/753** served bundle lines, stdout 83 B, stderr **0 B**); and
+  **258/258** offline tests across 16 files. Evidence and raw logs:
+  `_compat030rc5/compat-030rc5-report.md`.
+- **Not verified**: a live model request (the probe host has no provider), and
+  `verify-cache.mjs --since-restart`, which needs a session log holding folds
+  produced on this host (the rows are disabled in the desktop profile). The
+  envelope's structural precondition — a strict prefix of the main request with
+  a single system message — is pinned by the offline suite.
+
 ## 0.40.1 — a degraded close queues nothing and stops showing a stuck fold row (2026-11-03)
 
 A task closed *without folding* could leave a permanent `folding…` row in the
